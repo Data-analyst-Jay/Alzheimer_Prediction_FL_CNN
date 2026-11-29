@@ -10,6 +10,8 @@ import pandas as pd
 import yaml
 from sklearn.model_selection import train_test_split
 
+from src.data.ingest import read_source
+
 
 def _stratified_split(df: pd.DataFrame, *, fraction: float, label_column: str,
                       seed: int, name: str) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -58,14 +60,25 @@ def dirichlet_partition(df: pd.DataFrame, *, label_column: str, num_silos: int,
 
 def partition(config: dict) -> dict[str, pd.DataFrame]:
     data_dir = Path(config["processed_dir"])
-    train_path = data_dir / "train_validated.parquet"
-    test_path = data_dir / "test_validated.parquet"
-    if not train_path.exists() or not test_path.exists():
-        raise FileNotFoundError("Validated Parquet files not found; run `python -m src.data.ingest` first.")
+    train_value = config.get("train_source", config.get("train_parquet"))
+    test_value = config.get("test_source", config.get("test_parquet"))
+    if not train_value or not test_value:
+        raise KeyError("Configure train_source/test_source (or legacy train_parquet/test_parquet).")
+    train_source, test_source = Path(train_value), Path(test_value)
     label = config.get("label_column", "label")
+    image = config.get("image_column", "image")
     seed = int(config.get("seed", 42))
-    train = pd.read_parquet(train_path)
-    test = pd.read_parquet(test_path)  # Kept whole and unchanged for final testing only.
+    train = read_source(train_source)
+    test = read_source(test_source)  # Kept whole and unchanged for final testing only.
+    # Training and test sources may use different image column names.
+    for name, frame in (("train", train), ("test", test)):
+        source_image = image if image in frame.columns else next(
+            (column for column in ("image_path", "image") if column in frame.columns), image
+        )
+        if source_image not in frame.columns:
+            raise ValueError(f"{name} source has no image or image_path column")
+        if source_image != image:
+            frame.rename(columns={source_image: image}, inplace=True)
     if "_source_row_id" in train.columns:
         raise ValueError("Source data already contains reserved column '_source_row_id'")
     train["_source_row_id"] = np.arange(len(train), dtype=np.int64)

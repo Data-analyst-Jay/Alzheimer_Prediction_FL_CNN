@@ -1,43 +1,44 @@
-"""Read, validate, and persist source train/test Parquet files."""
+"""Validate source Parquet files or CSV manifests without copying them."""
 
 from __future__ import annotations
 
 import argparse
-import io
 from pathlib import Path
 
 import pandas as pd
 import yaml
-from PIL import Image, UnidentifiedImageError
+from PIL import UnidentifiedImageError
 
-from src.data.parquet_dataset import image_bytes
+from src.data.parquet_dataset import decode_image
 
 
 def validate_frame(df: pd.DataFrame, *, name: str, image_column: str, label_column: str,
                    num_classes: int, verify_images: bool) -> dict:
     missing = {image_column, label_column} - set(df.columns)
     if missing:
-        raise ValueError(f"{name} parquet is missing required columns: {sorted(missing)}")
+        raise ValueError(f"{name} source is missing required columns: {sorted(missing)}")
     if df.empty:
-        raise ValueError(f"{name} parquet contains no rows")
+        raise ValueError(f"{name} source contains no rows")
     if df[label_column].isna().any():
-        raise ValueError(f"{name} parquet contains null labels")
+        raise ValueError(f"{name} source contains null labels")
     labels = pd.to_numeric(df[label_column], errors="raise").astype(int)
     invalid = sorted(set(labels.unique()) - set(range(num_classes)))
     if invalid:
-        raise ValueError(f"{name} parquet has labels outside 0..{num_classes - 1}: {invalid}")
+        raise ValueError(f"{name} source has labels outside 0..{num_classes - 1}: {invalid}")
     if verify_images:
         bad_rows = []
         for idx, entry in enumerate(df[image_column]):
             try:
-                with Image.open(io.BytesIO(image_bytes(entry))) as image:
-                    image.verify()
+                # Decode through the same path used by training so both
+                # encoded Parquet images and PNG/JPEG file paths are checked.
+                image = decode_image(entry)
+                image.close()
             except (TypeError, UnidentifiedImageError, OSError, ValueError):
                 bad_rows.append(idx)
                 if len(bad_rows) == 10:
                     break
         if bad_rows:
-            raise ValueError(f"{name} parquet has unreadable images at row indices (first 10): {bad_rows}")
+            raise ValueError(f"{name} source has unreadable images at row indices (first 10): {bad_rows}")
     return {"rows": len(df), "class_counts": labels.value_counts().sort_index().to_dict()}
 
 
@@ -47,22 +48,50 @@ def load_config(path: str | Path) -> dict:
     return cfg["data"] if "data" in cfg else cfg
 
 
+def read_source(source: Path) -> pd.DataFrame:
+    """Read a Parquet dataset or CSV manifest (e.g. image_path,label)."""
+    if not source.is_file():
+        raise FileNotFoundError(f"Data source not found: {source}")
+    suffix = source.suffix.lower()
+    if suffix in {".parquet", ".pq"}:
+        return pd.read_parquet(source)
+    if suffix == ".csv":
+        frame = pd.read_csv(source)
+        # Resolve relative image paths against the manifest's directory so
+        # the manifest works regardless of Colab's current working directory.
+        for column in ("image_path", "image"):
+            if column in frame.columns:
+                frame[column] = frame[column].map(
+                    lambda value: str((source.parent / value).resolve())
+                    if isinstance(value, str) and not Path(value).is_absolute()
+                    else value
+                )
+        return frame
+    raise ValueError(f"Unsupported source format {source.suffix!r}: {source}. Use .parquet or .csv.")
+
+
 def ingest(config: dict) -> None:
     image_col, label_col = config.get("image_column", "image"), config.get("label_column", "label")
     n_classes = int(config.get("num_classes", 4))
     do_verify = bool(config.get("verify_images", True))
-    source_train, source_test = Path(config["train_parquet"]), Path(config["test_parquet"])
-    output = Path(config["processed_dir"])
-    output.mkdir(parents=True, exist_ok=True)
-    for name, source in (("train", source_train), ("test", source_test)):
-        if not source.is_file():
-            raise FileNotFoundError(f"{name} parquet not found: {source}. Mount Google Drive and check the configured path.")
-        frame = pd.read_parquet(source)
-        stats = validate_frame(frame, name=name, image_column=image_col, label_column=label_col,
+    # New configs may use train_source/test_source for either format. Existing
+    # configs using train_parquet/test_parquet continue to work unchanged.
+    train_value = config.get("train_source", config.get("train_parquet"))
+    test_value = config.get("test_source", config.get("test_parquet"))
+    if not train_value or not test_value:
+        raise KeyError("Configure train_source/test_source (or legacy train_parquet/test_parquet).")
+    train_source, test_source = Path(train_value), Path(test_value)
+    for name, source in (("train", train_source), ("test", test_source)):
+        frame = read_source(source)
+        # Accept mixed schemas (for example train CSV image_path + test
+        # Parquet image); validation reads sources only and writes no copies.
+        source_image_col = image_col if image_col in frame.columns else next(
+            (column for column in ("image_path", "image") if column in frame.columns),
+            image_col,
+        )
+        stats = validate_frame(frame, name=name, image_column=source_image_col, label_column=label_col,
                                num_classes=n_classes, verify_images=do_verify)
-        target = output / f"{name}_validated.parquet"
-        frame.to_parquet(target, index=False)
-        print(f"{name}: {stats['rows']} rows; class counts={stats['class_counts']}; saved={target}")
+        print(f"{name}: validation passed; rows={stats['rows']}; class counts={stats['class_counts']}; source={source}")
 
 
 def main() -> None:

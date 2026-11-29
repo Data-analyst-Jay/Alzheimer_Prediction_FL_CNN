@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import io
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any
 
 import pandas as pd
 import torch
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from torch.utils.data import Dataset
 from torchvision import transforms
 
@@ -27,6 +28,20 @@ def image_bytes(entry: Any) -> bytes:
     return bytes(entry)
 
 
+def decode_image(entry: Any) -> Image.Image:
+    """Decode an image path or encoded Parquet image value as RGB.
+
+    PIL's RGB conversion handles both grayscale (including ``L``) and RGB
+    inputs, giving the model a consistent three-channel image.
+    """
+    if isinstance(entry, (str, Path)):
+        with Image.open(entry) as decoded:
+            return ImageOps.exif_transpose(decoded).convert("RGB")
+
+    with Image.open(io.BytesIO(image_bytes(entry))) as decoded:
+        return ImageOps.exif_transpose(decoded).convert("RGB")
+
+
 def build_transforms(*, training: bool, image_size: int | None = None):
     ops = []
     if image_size is not None:
@@ -38,7 +53,7 @@ def build_transforms(*, training: bool, image_size: int | None = None):
 
 
 class AlzheimerParquetDataset(Dataset):
-    """Decode grayscale/RGB MRI image records and return normalized 3-channel tensors."""
+    """Decode path or Parquet MRI records (grayscale/RGB) to normalized RGB tensors."""
 
     def __init__(
         self,
@@ -64,8 +79,7 @@ class AlzheimerParquetDataset(Dataset):
     def __getitem__(self, idx: int):
         row = self.df.iloc[idx]
         try:
-            with Image.open(io.BytesIO(image_bytes(row[self.image_column]))) as decoded:
-                image = decoded.convert("RGB")
+            image = decode_image(row[self.image_column])
         except (TypeError, UnidentifiedImageError, OSError) as exc:
             raise RuntimeError(f"Could not decode image at dataset row {idx}") from exc
         if self.transform is not None:
