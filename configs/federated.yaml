@@ -10,4 +10,9 @@ federated:
   classifier_hidden_units: 256
   dropout: 0.3
   seed: 42
+  # Start data2 FL from data1's best shared FedBN model.
+  initialization: fl_checkpoint
+  initial_fl_checkpoint: /content/drive/MyDrive/AI4Alzheimer Hackathon/MRI/artifacts/fl_global_best.pt
   warmstart_checkpoint: warmstart_densenet121_best.pt
+  # Keep this directory stable across retraining runs to restore silo-local BN.
+  local_bn_state_dir: /content/drive/MyDrive/AI4Alzheimer Hackathon/MRI/fedbn_client_state

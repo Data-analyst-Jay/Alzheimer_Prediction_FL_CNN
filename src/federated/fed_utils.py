@@ -42,6 +42,41 @@ def load_warmstart_state(base: dict, federated: dict, map_location="cpu") -> tup
     return copy.deepcopy(state_dict), metadata
 
 
+def load_initial_state(base: dict, federated: dict, map_location="cpu") -> tuple[dict, dict, str]:
+    """Load either a warm-start checkpoint or a prior FL checkpoint."""
+    mode = federated.get("initialization", "warmstart")
+    if mode == "warmstart":
+        state, metadata = load_warmstart_state(base, federated, map_location)
+        path = Path(base["data"]["artifacts_dir"]) / federated.get(
+            "warmstart_checkpoint", "warmstart_densenet121_best.pt"
+        )
+        return state, metadata, str(path)
+    if mode != "fl_checkpoint":
+        raise ValueError("federated.initialization must be 'warmstart' or 'fl_checkpoint'")
+
+    checkpoint_value = federated.get("initial_fl_checkpoint")
+    if not checkpoint_value:
+        raise KeyError("Set federated.initial_fl_checkpoint when initialization='fl_checkpoint'")
+    checkpoint_path = Path(checkpoint_value)
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(f"Initial FL checkpoint not found: {checkpoint_path}")
+    payload = torch.load(checkpoint_path, map_location=map_location, weights_only=False)
+    if not isinstance(payload, dict) or "shared_state_dict" not in payload or "model_state_dict" not in payload:
+        raise ValueError(f"Not a supported FedBN FL checkpoint: {checkpoint_path}")
+    if payload.get("architecture") != "densenet121":
+        raise ValueError(f"Expected DenseNet-121 checkpoint, got {payload.get('architecture')!r}")
+    expected_classes = int(base["data"].get("num_classes", 4))
+    if int(payload.get("num_classes", -1)) != expected_classes:
+        raise ValueError(
+            f"Checkpoint has {payload.get('num_classes')} classes, but config expects {expected_classes}"
+        )
+    # The full state contains reference BN statistics; shared_state_dict is
+    # explicitly the set of globally aggregated parameters to initialize from.
+    state = copy.deepcopy(payload["model_state_dict"])
+    state.update(copy.deepcopy(payload["shared_state_dict"]))
+    return state, payload, str(checkpoint_path)
+
+
 def build_model_from_metadata(base: dict, metadata: dict) -> nn.Module:
     """Construct the exact Stage 2 DenseNet-121 architecture without downloading weights."""
     return build_densenet121(

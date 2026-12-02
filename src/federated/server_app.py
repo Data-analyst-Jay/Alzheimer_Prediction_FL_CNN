@@ -17,7 +17,7 @@ from src.federated.fed_utils import (
     batchnorm_state_keys,
     build_model_from_metadata,
     load_app_configs,
-    load_warmstart_state,
+    load_initial_state,
     save_torch_atomic,
     shared_state_dict,
 )
@@ -29,8 +29,8 @@ class FedProxFedBN(FedProx):
     """FedProx strategy that checkpoints shared weights selected by client FedBN validation."""
 
     def __init__(self, *, client_count: int, rounds: int, proximal_mu: float,
-                 artifacts_dir: Path, warmstart_state: dict, bn_keys: set[str],
-                 metadata: dict, num_classes: int) -> None:
+                 artifacts_dir: Path, initial_state: dict, bn_keys: set[str],
+                 metadata: dict, num_classes: int, provenance: dict) -> None:
         super().__init__(
             fraction_train=1.0,
             fraction_evaluate=1.0,
@@ -43,10 +43,11 @@ class FedProxFedBN(FedProx):
         self.client_count = client_count
         self.rounds = rounds
         self.artifacts_dir = artifacts_dir
-        self.warmstart_state = warmstart_state
+        self.initial_state = initial_state
         self.bn_keys = bn_keys
         self.metadata = metadata
         self.num_classes = num_classes
+        self.provenance = provenance
         self.round_shared: dict[int, dict] = {}
         self.best_validation_macro_f1 = float("-inf")
         self.history: list[dict] = []
@@ -99,7 +100,7 @@ class FedProxFedBN(FedProx):
         return metrics
 
     def _checkpoint_payload(self, shared: dict, server_round: int, metrics: dict) -> dict:
-        reference_state = assemble_reference_state(self.warmstart_state, shared, self.bn_keys)
+        reference_state = assemble_reference_state(self.initial_state, shared, self.bn_keys)
         return {
             # `model_state_dict` is a portable reference model using the warm-start
             # BN state. Actual FedBN inference at a participating silo uses its
@@ -112,9 +113,10 @@ class FedProxFedBN(FedProx):
             "classifier_hidden_units": int(self.metadata.get("classifier_hidden_units", 256)),
             "dropout": float(self.metadata.get("dropout", 0.3)),
             "batchnorm_policy": "FedBN: BatchNorm parameters and buffers are silo-local and never aggregated",
-            "reference_batchnorm": "warm-start checkpoint; use each client's local BN state for personalized inference",
+            "reference_batchnorm": "initial checkpoint reference; personalized BN is stored separately at each silo",
             "server_round": server_round,
             "validation_metrics": metrics,
+            **self.provenance,
         }
 
     def _write_history(self) -> None:
@@ -139,32 +141,43 @@ class FedProxFedBN(FedProx):
 
 @app.main()
 def main(grid: Grid, context: Context) -> None:
-    """Start the configured four-client cross-silo run from the Stage 2 checkpoint."""
+    """Start FL from the configured warm-start or previous FL checkpoint."""
     base, federated = load_app_configs()
-    warmstart_state, metadata = load_warmstart_state(base, federated)
+    initial_state, metadata, source_checkpoint = load_initial_state(base, federated)
     num_classes = int(base["data"].get("num_classes", 4))
     model = build_model_from_metadata(base, metadata)
-    model.load_state_dict(warmstart_state, strict=True)
+    model.load_state_dict(initial_state, strict=True)
     bn_keys = batchnorm_state_keys(model)
 
     artifacts_dir = Path(base["data"]["artifacts_dir"])
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     clients = int(federated.get("clients", 4))
+    if clients != int(base["data"].get("num_silos", clients)):
+        raise ValueError("Configured federated.clients must match data.num_silos for stable silo IDs")
     rounds = int(context.run_config.get("num-server-rounds", federated.get("rounds", 20)))
     local_epochs = int(context.run_config.get("local-epochs", federated.get("client_epochs", 1)))
     proximal_mu = float(federated.get("fedprox_mu", 0.01))
+
+    provenance = {
+        "source_checkpoint": source_checkpoint,
+        "dataset_version": base["data"].get("dataset_version", "unspecified"),
+        "split_seed": int(base["data"].get("seed", 42)),
+        "client_to_silo_mapping": {str(i): f"silo_{i}" for i in range(clients)},
+        "initialization_mode": federated.get("initialization", "warmstart"),
+    }
 
     strategy = FedProxFedBN(
         client_count=clients,
         rounds=rounds,
         proximal_mu=proximal_mu,
         artifacts_dir=artifacts_dir,
-        warmstart_state=warmstart_state,
+        initial_state=initial_state,
         bn_keys=bn_keys,
         metadata=metadata,
         num_classes=num_classes,
+        provenance=provenance,
     )
-    initial_shared = shared_state_dict(warmstart_state, bn_keys)
+    initial_shared = shared_state_dict(initial_state, bn_keys)
     print(
         f"Starting FedProx + FedBN: {clients} silos, {rounds} rounds, "
         f"{local_epochs} local epoch(s), mu={proximal_mu:g}"
@@ -180,7 +193,7 @@ def main(grid: Grid, context: Context) -> None:
 
     if result.arrays is not None:
         final_shared = result.arrays.to_torch_state_dict()
-        final_state = assemble_reference_state(warmstart_state, final_shared, bn_keys)
+        final_state = assemble_reference_state(initial_state, final_shared, bn_keys)
         save_torch_atomic(artifacts_dir / "fl_global_final.pt", {
             "model_state_dict": final_state,
             "shared_state_dict": shared_state_dict(final_shared, bn_keys),
@@ -190,6 +203,7 @@ def main(grid: Grid, context: Context) -> None:
             "batchnorm_policy": "FedBN: BatchNorm remains silo-local",
             "reference_batchnorm": "warm-start BN; use a client's local BN state for personalized inference",
             "server_round": rounds,
+            **provenance,
         })
     print(f"Best FedBN shared-weight checkpoint: {artifacts_dir / 'fl_global_best.pt'}")
     print(f"Final-round checkpoint: {artifacts_dir / 'fl_global_final.pt'}")

@@ -1,9 +1,10 @@
 # Paths are resolved inside the Colab runtime. Mount Drive before running.
 data:
-  train_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Final 2nd data cleaned and splitted/train_set_2nd/train_set_2nd_pipeline.csv"
-  test_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Final 2nd data cleaned and splitted/test_set_2nd/test_set_2nd_pipeline.csv"
-  processed_dir: /content/drive/MyDrive/AI4Alzheimer Hackathon/MRI/processed_2_new_data
-  artifacts_dir: /content/drive/MyDrive/AI4Alzheimer Hackathon/MRI/artifacts_2nd
+  train_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/MRI/train.parquet"
+  test_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/MRI/test.parquet"
+  processed_dir: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Testing/Processed Data"
+  artifacts_dir: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Testing/Artifacts"
+  dataset_version: test_data
   image_column: image
   label_column: label
   num_classes: 4
@@ -12,7 +13,7 @@ data:
     - VeryMildDemented
     - MildDemented
     - ModerateDemented
-  image_size: null # Preserve native dimensions (the supplied data is expected to be 128x128).
+  image_size: 128 # Uniform batch shape for the mixed-size data2 PNG images.
   validation_fraction: 0.20 # Taken from the original training parquet only.
   warmstart_fraction: 0.20 # Fraction of the post-validation pool; remaining 80% goes to silos.
   num_silos: 4

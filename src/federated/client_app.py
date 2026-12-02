@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import copy
+from pathlib import Path
 
 import numpy as np
 import torch
@@ -17,7 +17,8 @@ from src.federated.fed_utils import (
     batchnorm_state_keys,
     build_model_from_metadata,
     load_app_configs,
-    load_warmstart_state,
+    load_initial_state,
+    save_torch_atomic,
     shared_state_dict,
 )
 
@@ -40,14 +41,31 @@ def _client_id(context: Context, client_count: int) -> int:
 
 def _build_client_model(msg: Message, context: Context, base: dict, federated: dict):
     local_bn_record = context.state.get(LOCAL_BN_STATE_KEY)
+    model, bn_keys = None, None
     if local_bn_record is None:
-        # On first contact, load the Stage 2 checkpoint to seed local BN.
-        warmstart_state, metadata = load_warmstart_state(base, federated)
+        initial_state, metadata, source_checkpoint = load_initial_state(base, federated)
         model = build_model_from_metadata(base, metadata)
-        state = copy.deepcopy(warmstart_state)
+        bn_keys = batchnorm_state_keys(model)
+        # A new Flower run has an empty Context. Restore this silo's private BN
+        # from its own persistent file when available; otherwise use reference BN.
+        bn_path = _local_bn_path(base, federated, _client_id(context, int(federated.get("clients", 4))))
+        if bn_path.is_file():
+            payload = torch.load(bn_path, map_location="cpu", weights_only=False)
+            expected_id = _client_id(context, int(federated.get("clients", 4)))
+            if payload.get("client_id") != expected_id or payload.get("architecture") != "densenet121":
+                raise ValueError(f"Local BN state metadata mismatch: {bn_path}")
+            if int(payload.get("num_classes", -1)) != int(base["data"].get("num_classes", 4)):
+                raise ValueError(f"Local BN state class-count mismatch: {bn_path}")
+            bn_state = payload.get("batchnorm_state_dict", {})
+            if set(bn_state) != bn_keys:
+                raise ValueError(f"Local BN state keys do not match this model: {bn_path}")
+            initial_state.update(bn_state)
+        else:
+            print(f"Client {_client_id(context, int(federated.get('clients', 4)))}: no saved local BN state; using reference BN from {source_checkpoint}")
+        state = initial_state
     else:
-        # In later rounds, shared values arrive from the server and this node's
-        # private BN state arrives from Flower Context; avoid rereading the full checkpoint.
+        # During the same Flower run, context.state is the in-memory source of
+        # this silo's BatchNorm state between rounds.
         model = build_model_from_metadata(base, {
             "num_classes": base["data"].get("num_classes", 4),
             "classifier_hidden_units": federated.get("classifier_hidden_units", 256),
@@ -55,11 +73,19 @@ def _build_client_model(msg: Message, context: Context, base: dict, federated: d
         })
         state = model.state_dict()
         state.update(local_bn_record.to_torch_state_dict())
-    bn_keys = batchnorm_state_keys(model)
+        bn_keys = batchnorm_state_keys(model)
     shared = msg.content["arrays"].to_torch_state_dict()
     state.update(shared)
     model.load_state_dict(state, strict=True)
     return model, bn_keys
+
+
+def _local_bn_path(base: dict, federated: dict, client_id: int):
+    state_dir = Path(federated.get(
+        "local_bn_state_dir",
+        Path(base["data"]["artifacts_dir"]) / "client_batchnorm",
+    ))
+    return state_dir / f"silo_{client_id}_batchnorm.pt"
 
 
 def _class_weights(loader, num_classes: int, device: torch.device) -> torch.Tensor:
@@ -166,6 +192,19 @@ def train(msg: Message, context: Context) -> Message:
     # private Flower Context so they survive the next ClientApp invocation.
     local_bn = batchnorm_state_dict(model.state_dict(), bn_keys)
     context.state[LOCAL_BN_STATE_KEY] = ArrayRecord(local_bn)
+    bn_payload = {
+        "batchnorm_state_dict": local_bn,
+        "client_id": client_id,
+        "silo_name": f"silo_{client_id}",
+        "architecture": "densenet121",
+        "num_classes": int(base["data"].get("num_classes", 4)),
+        "dataset_version": base["data"].get("dataset_version", "unspecified"),
+        "source_checkpoint": federated.get("initial_fl_checkpoint")
+        if federated.get("initialization") == "fl_checkpoint"
+        else federated.get("warmstart_checkpoint", "warmstart_densenet121_best.pt"),
+        "last_completed_round": round_number,
+    }
+    save_torch_atomic(_local_bn_path(base, federated, client_id), bn_payload)
 
     shared_after_training = shared_state_dict(model.state_dict(), bn_keys)
     metrics = MetricRecord({

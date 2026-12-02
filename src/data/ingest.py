@@ -3,13 +3,25 @@
 from __future__ import annotations
 
 import argparse
+import io
 from pathlib import Path
 
 import pandas as pd
 import yaml
-from PIL import UnidentifiedImageError
+from PIL import Image, UnidentifiedImageError
 
-from src.data.parquet_dataset import decode_image
+from src.data.parquet_dataset import image_bytes
+
+
+def verify_image(entry) -> None:
+    """Check image structure without decoding pixels or converting color mode."""
+    if isinstance(entry, (str, Path)):
+        with Image.open(entry) as image:
+            image.verify()
+        return
+
+    with Image.open(io.BytesIO(image_bytes(entry))) as image:
+        image.verify()
 
 
 def validate_frame(df: pd.DataFrame, *, name: str, image_column: str, label_column: str,
@@ -29,10 +41,9 @@ def validate_frame(df: pd.DataFrame, *, name: str, image_column: str, label_colu
         bad_rows = []
         for idx, entry in enumerate(df[image_column]):
             try:
-                # Decode through the same path used by training so both
-                # encoded Parquet images and PNG/JPEG file paths are checked.
-                image = decode_image(entry)
-                image.close()
+                # verify() checks file integrity without full pixel decoding;
+                # RGB conversion remains in the training dataset loader.
+                verify_image(entry)
             except (TypeError, UnidentifiedImageError, OSError, ValueError):
                 bad_rows.append(idx)
                 if len(bad_rows) == 10:
