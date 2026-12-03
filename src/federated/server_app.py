@@ -59,7 +59,14 @@ class FedProxFedBN(FedProx):
         self.round_shared[server_round] = arrays.to_torch_state_dict()
         # The held-out test set is evaluated only after the last training round.
         config["evaluate-test"] = server_round == self.rounds
+        config["initialization"] = self.provenance["initialization_mode"]
+        config["initial-fl-checkpoint"] = self.provenance["initial_fl_checkpoint"]
         return super().configure_evaluate(server_round, arrays, config, grid)
+
+    def configure_train(self, server_round: int, arrays: ArrayRecord, config: ConfigRecord, grid: Grid):
+        config["initialization"] = self.provenance["initialization_mode"]
+        config["initial-fl-checkpoint"] = self.provenance["initial_fl_checkpoint"]
+        return super().configure_train(server_round, arrays, config, grid)
 
     def aggregate_evaluate(self, server_round: int, replies: Iterable[Message]) -> MetricRecord | None:
         metrics = super().aggregate_evaluate(server_round, replies)
@@ -143,6 +150,14 @@ class FedProxFedBN(FedProx):
 def main(grid: Grid, context: Context) -> None:
     """Start FL from the configured warm-start or previous FL checkpoint."""
     base, federated = load_app_configs()
+    run_initialization = context.run_config.get("initialization", federated.get("initialization", "warmstart"))
+    run_checkpoint = context.run_config.get(
+        "initial-fl-checkpoint", federated.get("initial_fl_checkpoint", "")
+    )
+    federated = dict(federated)
+    federated["initialization"] = run_initialization
+    if run_checkpoint:
+        federated["initial_fl_checkpoint"] = run_checkpoint
     initial_state, metadata, source_checkpoint = load_initial_state(base, federated)
     num_classes = int(base["data"].get("num_classes", 4))
     model = build_model_from_metadata(base, metadata)
@@ -164,6 +179,7 @@ def main(grid: Grid, context: Context) -> None:
         "split_seed": int(base["data"].get("seed", 42)),
         "client_to_silo_mapping": {str(i): f"silo_{i}" for i in range(clients)},
         "initialization_mode": federated.get("initialization", "warmstart"),
+        "initial_fl_checkpoint": federated.get("initial_fl_checkpoint", ""),
     }
 
     strategy = FedProxFedBN(

@@ -40,6 +40,14 @@ def _client_id(context: Context, client_count: int) -> int:
 
 
 def _build_client_model(msg: Message, context: Context, base: dict, federated: dict):
+    run_config = msg.content.get("config", {})
+    federated = dict(federated)
+    federated["initialization"] = run_config.get(
+        "initialization", federated.get("initialization", "warmstart")
+    )
+    initial_checkpoint = run_config.get("initial-fl-checkpoint")
+    if initial_checkpoint:
+        federated["initial_fl_checkpoint"] = initial_checkpoint
     local_bn_record = context.state.get(LOCAL_BN_STATE_KEY)
     model, bn_keys = None, None
     if local_bn_record is None:
@@ -201,7 +209,7 @@ def train(msg: Message, context: Context) -> Message:
         "dataset_version": base["data"].get("dataset_version", "unspecified"),
         "source_checkpoint": federated.get("initial_fl_checkpoint")
         if federated.get("initialization") == "fl_checkpoint"
-        else federated.get("warmstart_checkpoint", "warmstart_densenet121_best.pt"),
+        else str(Path(base["data"]["artifacts_dir"]) / federated.get("warmstart_checkpoint", "warmstart_densenet121_best.pt")),
         "last_completed_round": round_number,
     }
     save_torch_atomic(_local_bn_path(base, federated, client_id), bn_payload)

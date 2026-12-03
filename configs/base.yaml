@@ -23,5 +23,5 @@ data:
 
 loader:
   batch_size: 32
-  num_workers: 4 # Set to 0 if Colab reports worker or shared-memory errors.
+  num_workers: 2 # Set to 0 if Colab reports worker or shared-memory errors.
   pin_memory: true

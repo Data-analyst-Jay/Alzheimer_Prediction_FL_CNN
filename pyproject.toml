@@ -33,3 +33,5 @@ clientapp = "src.federated.client_app:app"
 [tool.flwr.app.config]
 num-server-rounds = 20
 local-epochs = 1
+initialization = "fl_checkpoint"
+initial-fl-checkpoint = "/content/drive/MyDrive/AI4Alzheimer Hackathon/MRI/artifacts/fl_global_best.pt"
