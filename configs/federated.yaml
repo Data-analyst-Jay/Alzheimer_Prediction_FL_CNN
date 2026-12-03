@@ -5,7 +5,7 @@ federated:
   client_epochs: 1
   fedprox_mu: 0.01
   backbone_learning_rate: 0.00001
-  classifier_learning_rate: 0.0001
+  classifier_learning_rate: 0.0002
   weight_decay: 0.0001
   classifier_hidden_units: 256
   dropout: 0.3
