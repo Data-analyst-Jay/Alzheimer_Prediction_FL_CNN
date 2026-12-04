@@ -1,7 +1,7 @@
 # Paths are resolved inside the Colab runtime. Mount Drive before running.
 data:
-  train_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Second Dataset/Final 2nd data cleaned and splitted/train_set_2nd"
-  test_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Second Dataset/Final 2nd data cleaned and splitted/test_set_2nd"
+  train_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Final 2nd data cleaned and splitted/train_set_2nd/train_set_2nd_pipeline.csv"
+  test_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Final 2nd data cleaned and splitted/test_set_2nd/test_set_2nd_pipeline.csv"
   processed_dir: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Testing/Processed Data"
   artifacts_dir: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Testing/Artifacts"
   dataset_version: test_data_2
