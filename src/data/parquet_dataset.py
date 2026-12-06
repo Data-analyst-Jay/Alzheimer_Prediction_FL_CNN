@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import time
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -28,18 +29,26 @@ def image_bytes(entry: Any) -> bytes:
     return bytes(entry)
 
 
-def decode_image(entry: Any) -> Image.Image:
+def decode_image(entry: Any, *, io_retries: int = 3) -> Image.Image:
     """Decode an image path or encoded Parquet image value as RGB.
 
     PIL's RGB conversion handles both grayscale (including ``L``) and RGB
     inputs, giving the model a consistent three-channel image.
     """
-    if isinstance(entry, (str, Path)):
-        with Image.open(entry) as decoded:
-            return ImageOps.exif_transpose(decoded).convert("RGB")
+    last_error = None
+    for attempt in range(max(1, io_retries)):
+        try:
+            if isinstance(entry, (str, Path)):
+                with Image.open(entry) as decoded:
+                    return ImageOps.exif_transpose(decoded).convert("RGB")
 
-    with Image.open(io.BytesIO(image_bytes(entry))) as decoded:
-        return ImageOps.exif_transpose(decoded).convert("RGB")
+            with Image.open(io.BytesIO(image_bytes(entry))) as decoded:
+                return ImageOps.exif_transpose(decoded).convert("RGB")
+        except OSError as exc:
+            last_error = exc
+            if attempt + 1 < max(1, io_retries):
+                time.sleep(0.25 * (attempt + 1))
+    raise last_error
 
 
 def build_transforms(*, training: bool, image_size: int | None = None):
@@ -63,6 +72,7 @@ class AlzheimerParquetDataset(Dataset):
         image_column: str = "image",
         label_column: str = "label",
         num_classes: int = 4,
+        io_retries: int = 3,
     ) -> None:
         missing = {image_column, label_column} - set(dataframe.columns)
         if missing:
@@ -72,6 +82,7 @@ class AlzheimerParquetDataset(Dataset):
         self.image_column = image_column
         self.label_column = label_column
         self.num_classes = num_classes
+        self.io_retries = int(io_retries)
 
     def __len__(self) -> int:
         return len(self.df)
@@ -79,7 +90,7 @@ class AlzheimerParquetDataset(Dataset):
     def __getitem__(self, idx: int):
         row = self.df.iloc[idx]
         try:
-            image = decode_image(row[self.image_column])
+            image = decode_image(row[self.image_column], io_retries=self.io_retries)
         except (TypeError, UnidentifiedImageError, OSError) as exc:
             raise RuntimeError(f"Could not decode image at dataset row {idx}") from exc
         if self.transform is not None:

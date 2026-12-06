@@ -20,8 +20,9 @@ data:
   dirichlet_alpha: 0.5 # Smaller values create stronger class imbalance across silos.
   seed: 42
   verify_images: true
+  image_io_retries: 3 # Retry transient Drive/local filesystem read errors.
 
 loader:
   batch_size: 32
-  num_workers: 2 # Set to 0 if Colab reports worker or shared-memory errors.
+  num_workers: 0 # Reliable default for simulated clients reading images; raises no child workers.
   pin_memory: true

@@ -41,6 +41,7 @@ def build_partition_loader(
         image_column=data_cfg.get("image_column", "image"),
         label_column=data_cfg.get("label_column", "label"),
         num_classes=int(data_cfg.get("num_classes", 4)),
+        io_retries=int(data_cfg.get("image_io_retries", 3)),
     )
 
     if shuffle is None:
