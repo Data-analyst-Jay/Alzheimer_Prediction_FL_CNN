@@ -4,6 +4,10 @@ data:
   test_parquet: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Final 2nd data cleaned and splitted/test_set_2nd/test_set_2nd_pipeline.csv"
   processed_dir: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Testing/Processed Data 2"
   artifacts_dir: "/content/drive/MyDrive/AI4Alzheimer Hackathon/Testing/Artifacts 2"
+  disk_path_partitioned: "/content/Testing_2_DataSet"
+  disk_path_filename_mode: basename # Keep each source filename unchanged in the local copy.
+  disk_path_train_subdir: train
+  disk_path_test_subdir: test
   dataset_version: test_data_2
   image_column: image
   label_column: label

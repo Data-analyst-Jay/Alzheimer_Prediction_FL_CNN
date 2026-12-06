@@ -58,6 +58,46 @@ def dirichlet_partition(df: pd.DataFrame, *, label_column: str, num_silos: int,
             for i, indices in enumerate(buckets)]
 
 
+def remap_image_paths(train: pd.DataFrame, test: pd.DataFrame, *,
+                      image_column: str, data_config: dict) -> None:
+    """Rewrite source paths to staged local files before saving partitions."""
+    disk_root = data_config.get("disk_path_partitioned")
+    if not disk_root:
+        return
+    root = Path(disk_root)
+    mode = data_config.get("disk_path_filename_mode", "basename")
+    if mode not in {"basename", "row_index"}:
+        raise ValueError("disk_path_filename_mode must be 'basename' or 'row_index'")
+    template = data_config.get("disk_path_filename_template", "{index:06d}.png")
+
+    for split_name, frame in (("train", train), ("test", test)):
+        subdir = data_config.get(f"disk_path_{split_name}_subdir", split_name)
+        original_paths = frame[image_column].tolist()
+        local_paths = []
+        for index, original in enumerate(original_paths, start=1):
+            if not isinstance(original, (str, Path)):
+                raise TypeError(
+                    "disk_path_partitioned requires file-path image records; it cannot remap encoded Parquet bytes"
+                )
+            source_name = Path(original).name
+            if mode == "basename":
+                filename = source_name
+            else:
+                filename = template.format(
+                    index=index, name=source_name, stem=Path(source_name).stem,
+                    suffix=Path(source_name).suffix, split=split_name,
+                )
+            local_paths.append(str(root / subdir / filename))
+
+        missing_files = [value for value in local_paths if not Path(value).is_file()]
+        if missing_files:
+            raise FileNotFoundError(
+                f"{split_name} local image files are missing ({len(missing_files)}); "
+                f"expected under {root / subdir}, examples: {missing_files[:5]}"
+            )
+        frame[image_column] = local_paths
+
+
 def partition(config: dict, *, warmstart_required: bool = True) -> dict[str, pd.DataFrame]:
     data_dir = Path(config["processed_dir"])
     train_value = config.get("train_source", config.get("train_parquet"))
@@ -79,6 +119,7 @@ def partition(config: dict, *, warmstart_required: bool = True) -> dict[str, pd.
             raise ValueError(f"{name} source has no image or image_path column")
         if source_image != image:
             frame.rename(columns={source_image: image}, inplace=True)
+    remap_image_paths(train, test, image_column=image, data_config=config)
     if "_source_row_id" in train.columns:
         raise ValueError("Source data already contains reserved column '_source_row_id'")
     train["_source_row_id"] = np.arange(len(train), dtype=np.int64)
